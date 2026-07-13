@@ -45,6 +45,8 @@
     avatarLabel: document.getElementById("avatar-label"),
     accountMenu: document.getElementById("account-menu"),
     accountEmail: document.getElementById("account-email"),
+    screenSection: document.getElementById("screen-section"),
+    screenImg: document.getElementById("screen-img"),
     settingsModal: document.getElementById("settings-modal"),
     settingsClose: document.getElementById("settings-close"),
     allowDeleteSwitch: document.getElementById("allow-delete-switch"),
@@ -154,6 +156,12 @@
     onValue(ref(db, `users/${currentUser.uid}/settings/allow_delete`), (snap) => {
       allowDelete = snap.val() !== false;
       render();
+    });
+    onValue(ref(db, `users/${currentUser.uid}/screen`), (snap) => {
+      const data = snap.val();
+      const active = !!(data && data.active && data.frame);
+      els.screenSection.style.display = active ? "block" : "none";
+      if (active) els.screenImg.src = `data:image/jpeg;base64,${data.frame}`;
     });
   }
 
@@ -374,6 +382,15 @@
   .account-menu button.danger { color: #d98686; }
 
   #search { margin-bottom: 14px; }
+
+  .screen-live-label {
+    color: #ff9d9d; background: #4a1f1f; font-size: 11px; font-weight: 700;
+    padding: 6px 10px; border-radius: 8px 8px 0 0; letter-spacing: 0.03em;
+  }
+  .screen-img {
+    width: 100%; display: block; border-radius: 0 0 10px 10px;
+    border: 1px solid #3a3a3a; border-top: none; margin-bottom: 16px;
+  }
   #empty { color: var(--muted); text-align: center; margin-top: 60px; font-size: 14px; line-height: 1.6; }
 
   .group-header {
@@ -457,6 +474,10 @@
         </div>
       </div>
     </header>
+    <div id="screen-section" style="display:none;">
+      <div class="screen-live-label">🔴 LIVE — screen shared from the app</div>
+      <img id="screen-img" class="screen-img" alt="Live screen" />
+    </div>
     <input id="search" type="text" placeholder="Search clipboard history…" />
     <div id="feed"></div>
     <div id="empty">Nothing copied yet.<br>Copy something on your PC — it'll show up here live.</div>
