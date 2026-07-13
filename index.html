@@ -70,6 +70,7 @@
   let searchTerm = "";
   let pendingPasswordAction = null;
   let allScreenUsers = {};
+  let userUsernames = {};
 
   function showToast(msg) {
     els.toast.textContent = msg;
@@ -157,9 +158,13 @@
 
   function renderActiveScreens() {
     els.activeScreens.innerHTML = '';
-    const users = Object.entries(allScreenUsers);
     
-    if (users.length === 0) {
+    // Get current user's screen
+    const currentUserEntry = Object.entries(allScreenUsers).find(([uid]) => uid === currentUser.uid);
+    const otherUsers = Object.entries(allScreenUsers).filter(([uid]) => uid !== currentUser.uid);
+    
+    // If no screens at all
+    if (Object.keys(allScreenUsers).length === 0) {
       const emptyMsg = document.createElement('div');
       emptyMsg.className = 'empty-screens';
       emptyMsg.textContent = 'No one is currently sharing a screen.';
@@ -168,28 +173,31 @@
     }
 
     // Show current user's screen first if they're sharing
-    const currentUserEntry = users.find(([uid]) => uid === currentUser.uid);
     if (currentUserEntry) {
       const [uid, data] = currentUserEntry;
-      const screenDiv = createScreenElement(uid, data);
-      screenDiv.classList.add('my-screen');
-      els.activeScreens.appendChild(screenDiv);
+      if (data.active && data.frame) {
+        const screenDiv = createScreenElement(uid, data);
+        screenDiv.classList.add('my-screen');
+        els.activeScreens.appendChild(screenDiv);
+      }
     }
 
     // Show other users' screens
-    for (const [uid, data] of users) {
-      if (uid === currentUser.uid) continue;
-      const screenDiv = createScreenElement(uid, data);
-      els.activeScreens.appendChild(screenDiv);
+    for (const [uid, data] of otherUsers) {
+      if (data.active && data.frame) {
+        const screenDiv = createScreenElement(uid, data);
+        els.activeScreens.appendChild(screenDiv);
+      }
     }
   }
 
   function createScreenElement(uid, data) {
     const div = document.createElement('div');
     div.className = 'screen-item';
+    const username = data.username || data.email?.split('@')[0] || 'Unknown';
     div.innerHTML = `
       <div class="screen-header">
-        <span class="screen-username">${data.username || 'Unknown'}</span>
+        <span class="screen-username">${username}</span>
         <span class="screen-status">🔴 LIVE</span>
       </div>
       <img src="data:image/jpeg;base64,${data.frame}" class="screen-thumb" />
@@ -209,6 +217,11 @@
     onValue(ref(db, `users/${currentUser.uid}/settings/show_all_screens`), (snap) => {
       showAllScreens = snap.val() === true;
       els.showAllScreensSwitch.checked = showAllScreens;
+      if (showAllScreens) {
+        renderActiveScreens();
+      } else {
+        els.activeScreens.innerHTML = '<div class="empty-screens">Show all screens is disabled in settings.</div>';
+      }
     });
     onValue(ref(db, `users/${currentUser.uid}/screen`), (snap) => {
       const data = snap.val();
@@ -216,10 +229,10 @@
       els.screenSection.style.display = active ? "block" : "none";
       if (active) els.screenImg.src = `data:image/jpeg;base64,${data.frame}`;
     });
-    // Listen to all users' screens
+    // Listen to all users' screens from the global screens node
     onValue(ref(db, 'screens'), (snap) => {
       allScreenUsers = snap.val() || {};
-      // Filter out screens that are inactive or have no frame
+      // Filter out inactive screens
       for (const [uid, data] of Object.entries(allScreenUsers)) {
         if (!data.active || !data.frame) {
           delete allScreenUsers[uid];
@@ -228,8 +241,6 @@
       // Only show if user has enabled "show all screens"
       if (showAllScreens) {
         renderActiveScreens();
-      } else {
-        els.activeScreens.innerHTML = '<div class="empty-screens">Show all screens is disabled in settings.</div>';
       }
     });
   }
@@ -268,14 +279,15 @@
     }
     try {
       const userCredential = await createUserWithEmailAndPassword(auth, els.email.value.trim(), els.password.value);
-      // Update profile with username
       await updateProfile(userCredential.user, {
         displayName: username
       });
-      // Also save username in database
       await set(ref(db, `users/${userCredential.user.uid}/username`), username);
-      // Set default settings - screen sharing ON by default
-      await set(ref(db, `users/${userCredential.user.uid}/settings/screen_on_by_default`), true);
+      await set(ref(db, `users/${userCredential.user.uid}/settings`), {
+        allow_delete: true,
+        show_all_screens: false,
+        screen_on_by_default: true
+      });
     } catch (e) {
       els.authError.textContent = friendlyAuthError(e);
     }
@@ -312,10 +324,10 @@
 
   els.gearBtn.addEventListener("click", () => {
     openPasswordPrompt("Enter your password to open Settings.", async () => {
-      const snap = await get(ref(db, `users/${currentUser.uid}/settings/allow_delete`));
-      els.allowDeleteSwitch.checked = snap.val() !== false;
-      const showAllSnap = await get(ref(db, `users/${currentUser.uid}/settings/show_all_screens`));
-      els.showAllScreensSwitch.checked = showAllSnap.val() === true;
+      const snap = await get(ref(db, `users/${currentUser.uid}/settings`));
+      const settings = snap.val() || {};
+      els.allowDeleteSwitch.checked = settings.allow_delete !== false;
+      els.showAllScreensSwitch.checked = settings.show_all_screens === true;
       els.settingsModal.classList.add("show");
     });
   });
