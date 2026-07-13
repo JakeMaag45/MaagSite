@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MaagPaste</title>
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import {
+    getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
+    onAuthStateChanged, signOut, EmailAuthProvider, reauthenticateWithCredential
+  } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+  import {
+    getDatabase, ref, onValue, remove, get, set
+  } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyCnDgLCSegRmRF4cDYMEkTVAfIQUrm9XWE",
+    authDomain: "servicechat-f49d3.firebaseapp.com",
+    databaseURL: "https://servicechat-f49d3-default-rtdb.firebaseio.com",
+    projectId: "servicechat-f49d3",
+    storageBucket: "servicechat-f49d3.firebasestorage.app",
+    messagingSenderId: "19056651543",
+    appId: "1:19056651543:web:16ca00ec4303ee48ebdb52"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getDatabase(app);
+
+  const els = {
+    authScreen: document.getElementById("auth-screen"),
+    appScreen: document.getElementById("app-screen"),
+    email: document.getElementById("email"),
+    password: document.getElementById("password"),
+    authError: document.getElementById("auth-error"),
+    signinBtn: document.getElementById("signin-btn"),
+    signupBtn: document.getElementById("signup-btn"),
+    logoutBtn: document.getElementById("logout-btn"),
+    userEmail: document.getElementById("user-email"),
+    search: document.getElementById("search"),
+    feed: document.getElementById("feed"),
+    empty: document.getElementById("empty"),
+    toast: document.getElementById("toast"),
+    gearBtn: document.getElementById("gear-btn"),
+    settingsModal: document.getElementById("settings-modal"),
+    settingsClose: document.getElementById("settings-close"),
+    allowDeleteSwitch: document.getElementById("allow-delete-switch"),
+    pwModal: document.getElementById("pw-modal"),
+    pwInput: document.getElementById("pw-input"),
+    pwConfirm: document.getElementById("pw-confirm"),
+    pwCancel: document.getElementById("pw-cancel"),
+    pwError: document.getElementById("pw-error"),
+    pwPurpose: document.getElementById("pw-purpose"),
+  };
+
+  let currentUser = null;
+  let allEntries = {};
+  let allowDelete = true;
+  let searchTerm = "";
+  let pendingPasswordAction = null;
+
+  function showToast(msg) {
+    els.toast.textContent = msg;
+    els.toast.classList.add("show");
+    setTimeout(() => els.toast.classList.remove("show"), 2200);
+  }
+
+  function groupFor(date) {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+    const diffDays = Math.round((today - d) / 86400000);
+    if (diffDays === 0) return "Today";
+    if (diffDays === 1) return "Yesterday";
+    const dayOfWeek = (today.getDay() + 6) % 7; // Monday = 0
+    if (diffDays <= dayOfWeek) return "This Week";
+    if (d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth()) return "This Month";
+    if (d.getFullYear() === today.getFullYear()) return "This Year";
+    return "Older";
+  }
+
+  function friendlyTime(date) {
+    const now = new Date();
+    const isToday = date.toDateString() === now.toDateString();
+    const opts = { hour: "numeric", minute: "2-digit" };
+    if (isToday) return date.toLocaleTimeString([], opts);
+    const yest = new Date(now); yest.setDate(now.getDate() - 1);
+    if (date.toDateString() === yest.toDateString()) return "Yesterday, " + date.toLocaleTimeString([], opts);
+    return date.toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" });
+  }
+
+  const GROUP_ORDER = ["Today", "Yesterday", "This Week", "This Month", "This Year", "Older"];
+
+  function render() {
+    els.feed.innerHTML = "";
+    const entries = Object.entries(allEntries)
+      .map(([id, v]) => ({ id, content: v.content || "", created_at: new Date(v.created_at) }))
+      .filter(e => !searchTerm || e.content.toLowerCase().includes(searchTerm))
+      .sort((a, b) => b.created_at - a.created_at);
+
+    if (entries.length === 0) {
+      els.empty.style.display = "block";
+      return;
+    }
+    els.empty.style.display = "none";
+
+    const groups = {};
+    for (const e of entries) {
+      const g = groupFor(e.created_at);
+      (groups[g] ||= []).push(e);
+    }
+
+    for (const label of GROUP_ORDER) {
+      if (!groups[label]) continue;
+      const header = document.createElement("div");
+      header.className = "group-header";
+      header.textContent = label.toUpperCase();
+      els.feed.appendChild(header);
+
+      for (const e of groups[label]) {
+        const card = document.createElement("div");
+        card.className = "card";
+        const preview = e.content.length > 220 ? e.content.slice(0, 220) + "…" : e.content;
+        card.innerHTML = `
+          <div class="card-text"></div>
+          <div class="card-meta">${friendlyTime(e.created_at)} · ${e.content.length} chars</div>
+          ${allowDelete ? '<button class="del-btn" title="Delete">✕</button>' : ''}
+        `;
+        card.querySelector(".card-text").textContent = preview;
+        card.addEventListener("click", (ev) => {
+          if (ev.target.classList.contains("del-btn")) return;
+          navigator.clipboard.writeText(e.content).then(() => showToast("Copied to clipboard"));
+        });
+        const delBtn = card.querySelector(".del-btn");
+        if (delBtn) {
+          delBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            remove(ref(db, `users/${currentUser.uid}/history/${e.id}`));
+          });
+        }
+        els.feed.appendChild(card);
+      }
+    }
+  }
+
+  function listenToHistory() {
+    onValue(ref(db, `users/${currentUser.uid}/history`), (snap) => {
+      allEntries = snap.val() || {};
+      render();
+    });
+    onValue(ref(db, `users/${currentUser.uid}/settings/allow_delete`), (snap) => {
+      allowDelete = snap.val() !== false;
+      render();
+    });
+  }
+
+  onAuthStateChanged(auth, (user) => {
+    currentUser = user;
+    if (user) {
+      els.authScreen.style.display = "none";
+      els.appScreen.style.display = "flex";
+      els.userEmail.textContent = user.email;
+      listenToHistory();
+    } else {
+      els.authScreen.style.display = "flex";
+      els.appScreen.style.display = "none";
+    }
+  });
+
+  els.signinBtn.addEventListener("click", async () => {
+    els.authError.textContent = "";
+    try {
+      await signInWithEmailAndPassword(auth, els.email.value.trim(), els.password.value);
+    } catch (e) {
+      els.authError.textContent = friendlyAuthError(e);
+    }
+  });
+
+  els.signupBtn.addEventListener("click", async () => {
+    els.authError.textContent = "";
+    try {
+      await createUserWithEmailAndPassword(auth, els.email.value.trim(), els.password.value);
+    } catch (e) {
+      els.authError.textContent = friendlyAuthError(e);
+    }
+  });
+
+  function friendlyAuthError(e) {
+    const map = {
+      "auth/email-already-in-use": "An account with that email already exists.",
+      "auth/invalid-credential": "Incorrect email or password.",
+      "auth/weak-password": "Password must be at least 6 characters.",
+      "auth/invalid-email": "That doesn't look like a valid email.",
+    };
+    return map[e.code] || "Something went wrong. Try again.";
+  }
+
+  // Logout is always a single click. No password required to leave.
+  els.logoutBtn.addEventListener("click", () => signOut(auth));
+
+  els.search.addEventListener("input", (e) => {
+    searchTerm = e.target.value.trim().toLowerCase();
+    render();
+  });
+
+  // Settings are password-gated to open.
+  els.gearBtn.addEventListener("click", () => {
+    openPasswordPrompt("Enter your password to open Settings.", async () => {
+      const snap = await get(ref(db, `users/${currentUser.uid}/settings/allow_delete`));
+      els.allowDeleteSwitch.checked = snap.val() !== false;
+      els.settingsModal.classList.add("show");
+    });
+  });
+
+  els.settingsClose.addEventListener("click", () => els.settingsModal.classList.remove("show"));
+
+  els.allowDeleteSwitch.addEventListener("change", () => {
+    set(ref(db, `users/${currentUser.uid}/settings/allow_delete`), els.allowDeleteSwitch.checked);
+  });
+
+  function openPasswordPrompt(purpose, onConfirmed) {
+    els.pwPurpose.textContent = purpose;
+    els.pwInput.value = "";
+    els.pwError.textContent = "";
+    els.pwModal.classList.add("show");
+    els.pwInput.focus();
+    pendingPasswordAction = onConfirmed;
+  }
+
+  els.pwCancel.addEventListener("click", () => els.pwModal.classList.remove("show"));
+
+  els.pwConfirm.addEventListener("click", async () => {
+    try {
+      const cred = EmailAuthProvider.credential(currentUser.email, els.pwInput.value);
+      await reauthenticateWithCredential(currentUser, cred);
+      els.pwModal.classList.remove("show");
+      pendingPasswordAction && pendingPasswordAction();
+    } catch (e) {
+      els.pwError.textContent = "Incorrect password.";
+    }
+  });
+  els.pwInput.addEventListener("keydown", (e) => { if (e.key === "Enter") els.pwConfirm.click(); });
+</script>
+<style>
+  :root {
+    --accent: #0078D4;
+    --bg: #202020;
+    --card: #2b2b2b;
+    --card-hover: #333333;
+    --muted: #9a9a9a;
+    --text: #f2f2f2;
+    --error: #e06c6c;
+    --danger-hover: #4a2020;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI Variable", "Segoe UI", -apple-system, sans-serif;
+    min-height: 100vh;
+  }
+
+  /* ---- Auth screen ---- */
+  #auth-screen {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 24px;
+  }
+  #auth-screen h1 { font-size: 28px; margin: 0 0 4px; }
+  #auth-screen p.subtitle { color: var(--muted); margin: 0 0 28px; font-size: 14px; }
+  .auth-box { width: 100%; max-width: 320px; display: flex; flex-direction: column; gap: 10px; }
+  input {
+    background: var(--card);
+    border: none;
+    color: var(--text);
+    padding: 12px 14px;
+    border-radius: 10px;
+    font-size: 14px;
+    outline: none;
+  }
+  input:focus { outline: 2px solid var(--accent); }
+  .btn {
+    background: var(--accent);
+    color: white;
+    border: none;
+    padding: 12px 14px;
+    border-radius: 10px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover { filter: brightness(1.1); }
+  .btn-outline {
+    background: transparent;
+    border: 1px solid #3a3a3a;
+    color: var(--text);
+  }
+  .btn-outline:hover { background: var(--card-hover); }
+  .btn-ghost { background: transparent; color: var(--accent); border: none; cursor: pointer; font-size: 13px; }
+  #auth-error { color: var(--error); font-size: 12px; min-height: 16px; }
+
+  /* ---- App screen ---- */
+  #app-screen {
+    display: none;
+    flex-direction: column;
+    max-width: 460px;
+    margin: 0 auto;
+    min-height: 100vh;
+    padding: 20px 16px;
+  }
+  header.top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  header.top h1 { font-size: 20px; margin: 0; }
+  .icon-btn {
+    background: transparent; border: 1px solid #3a3a3a; color: var(--text);
+    width: 34px; height: 32px; border-radius: 8px; cursor: pointer; font-size: 14px;
+  }
+  .icon-btn:hover { background: var(--card-hover); }
+  #search { margin-bottom: 14px; }
+  #empty { color: var(--muted); text-align: center; margin-top: 60px; font-size: 14px; line-height: 1.6; }
+
+  .group-header {
+    color: var(--accent); font-size: 11px; font-weight: 700; letter-spacing: 0.04em;
+    margin: 16px 4px 6px;
+  }
+  .card {
+    background: var(--card); border-radius: 10px; padding: 12px 14px;
+    margin-bottom: 8px; cursor: pointer; position: relative; transition: background 0.15s;
+  }
+  .card:hover { background: var(--card-hover); }
+  .card-text { font-size: 13px; line-height: 1.4; margin-bottom: 4px; word-break: break-word; }
+  .card-meta { font-size: 11px; color: var(--muted); }
+  .del-btn {
+    position: absolute; top: 8px; right: 8px;
+    background: transparent; border: none; color: #d98686;
+    width: 26px; height: 26px; border-radius: 6px; cursor: pointer; font-size: 12px;
+  }
+  .del-btn:hover { background: var(--danger-hover); }
+
+  footer.bottom { text-align: center; color: var(--muted); font-size: 11px; margin-top: auto; padding-top: 16px; }
+  footer.bottom button { color: var(--muted); background: none; border: none; text-decoration: underline; cursor: pointer; font-size: 11px; }
+
+  /* ---- Toast ---- */
+  #toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px);
+    background: var(--card); color: var(--text); padding: 10px 18px; border-radius: 10px;
+    font-size: 13px; opacity: 0; transition: all 0.2s; pointer-events: none;
+    border: 1px solid #3a3a3a;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* ---- Modals ---- */
+  .modal-overlay {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5);
+    align-items: center; justify-content: center; z-index: 10;
+  }
+  .modal-overlay.show { display: flex; }
+  .modal {
+    background: var(--bg); border: 1px solid #3a3a3a; border-radius: 12px;
+    padding: 24px; width: 300px;
+  }
+  .modal h2 { margin: 0 0 4px; font-size: 17px; }
+  .modal p { color: var(--muted); font-size: 13px; margin: 0 0 16px; }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 0; }
+  .switch { position: relative; width: 40px; height: 22px; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; background: #3a3a3a; border-radius: 22px; cursor: pointer; transition: 0.2s;
+  }
+  .slider::before {
+    content: ""; position: absolute; width: 16px; height: 16px; left: 3px; top: 3px;
+    background: white; border-radius: 50%; transition: 0.2s;
+  }
+  input:checked + .slider { background: var(--accent); }
+  input:checked + .slider::before { transform: translateX(18px); }
+  .modal-actions { display: flex; gap: 8px; margin-top: 16px; }
+  .modal-actions .btn, .modal-actions .btn-outline { flex: 1; }
+</style>
+</head>
+<body>
+
+  <div id="auth-screen">
+    <h1>MaagPaste</h1>
+    <p class="subtitle">Sign in to sync your clipboard</p>
+    <div class="auth-box">
+      <input id="email" type="email" placeholder="Email" autocomplete="email" />
+      <input id="password" type="password" placeholder="Password" autocomplete="current-password" />
+      <div id="auth-error"></div>
+      <button id="signin-btn" class="btn">Sign In</button>
+      <button id="signup-btn" class="btn btn-outline">Create Account</button>
+    </div>
+  </div>
+
+  <div id="app-screen">
+    <header class="top">
+      <h1>MaagPaste</h1>
+      <button id="gear-btn" class="icon-btn">⚙</button>
+    </header>
+    <input id="search" type="text" placeholder="Search clipboard history…" />
+    <div id="feed"></div>
+    <div id="empty">Nothing copied yet.<br>Copy something on your PC — it'll show up here live.</div>
+    <footer class="bottom">
+      Signed in as <span id="user-email"></span> ·
+      <button id="logout-btn">Log out</button>
+    </footer>
+  </div>
+
+  <div id="settings-modal" class="modal-overlay">
+    <div class="modal">
+      <h2>Settings</h2>
+      <p>Controls what's allowed on this account.</p>
+      <div class="switch-row">
+        <span>Allow deleting history</span>
+        <label class="switch">
+          <input id="allow-delete-switch" type="checkbox" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button id="settings-close" class="btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="pw-modal" class="modal-overlay">
+    <div class="modal">
+      <h2>Confirm password</h2>
+      <p id="pw-purpose">Enter your password to continue.</p>
+      <input id="pw-input" type="password" placeholder="Password" autocomplete="current-password" />
+      <div id="pw-error" style="color:#e06c6c;font-size:12px;min-height:16px;margin-top:6px;"></div>
+      <div class="modal-actions">
+        <button id="pw-cancel" class="btn btn-outline">Cancel</button>
+        <button id="pw-confirm" class="btn">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+</body>
+</html>
