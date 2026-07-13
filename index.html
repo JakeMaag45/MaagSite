@@ -8,10 +8,11 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
   import {
     getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword,
-    onAuthStateChanged, signOut, EmailAuthProvider, reauthenticateWithCredential
+    onAuthStateChanged, signOut, EmailAuthProvider, reauthenticateWithCredential,
+    updateProfile
   } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
   import {
-    getDatabase, ref, onValue, remove, get, set
+    getDatabase, ref, onValue, remove, get, set, update
   } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
   const firebaseConfig = {
@@ -32,6 +33,7 @@
     authScreen: document.getElementById("auth-screen"),
     appScreen: document.getElementById("app-screen"),
     email: document.getElementById("email"),
+    username: document.getElementById("username"),
     password: document.getElementById("password"),
     authError: document.getElementById("auth-error"),
     signinBtn: document.getElementById("signin-btn"),
@@ -45,24 +47,29 @@
     avatarLabel: document.getElementById("avatar-label"),
     accountMenu: document.getElementById("account-menu"),
     accountEmail: document.getElementById("account-email"),
+    accountUsername: document.getElementById("account-username"),
     screenSection: document.getElementById("screen-section"),
     screenImg: document.getElementById("screen-img"),
     settingsModal: document.getElementById("settings-modal"),
     settingsClose: document.getElementById("settings-close"),
     allowDeleteSwitch: document.getElementById("allow-delete-switch"),
+    showAllScreensSwitch: document.getElementById("show-all-screens-switch"),
     pwModal: document.getElementById("pw-modal"),
     pwInput: document.getElementById("pw-input"),
     pwConfirm: document.getElementById("pw-confirm"),
     pwCancel: document.getElementById("pw-cancel"),
     pwError: document.getElementById("pw-error"),
     pwPurpose: document.getElementById("pw-purpose"),
+    activeScreens: document.getElementById("active-screens"),
   };
 
   let currentUser = null;
   let allEntries = {};
   let allowDelete = true;
+  let showAllScreens = false;
   let searchTerm = "";
   let pendingPasswordAction = null;
+  let allScreenUsers = {};
 
   function showToast(msg) {
     els.toast.textContent = msg;
@@ -77,7 +84,7 @@
     const diffDays = Math.round((today - d) / 86400000);
     if (diffDays === 0) return "Today";
     if (diffDays === 1) return "Yesterday";
-    const dayOfWeek = (today.getDay() + 6) % 7; // Monday = 0
+    const dayOfWeek = (today.getDay() + 6) % 7;
     if (diffDays <= dayOfWeek) return "This Week";
     if (d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth()) return "This Month";
     if (d.getFullYear() === today.getFullYear()) return "This Year";
@@ -105,9 +112,9 @@
 
     if (entries.length === 0) {
       els.empty.style.display = "block";
-      return;
+    } else {
+      els.empty.style.display = "none";
     }
-    els.empty.style.display = "none";
 
     const groups = {};
     for (const e of entries) {
@@ -148,6 +155,48 @@
     }
   }
 
+  function renderActiveScreens() {
+    els.activeScreens.innerHTML = '';
+    const users = Object.entries(allScreenUsers);
+    
+    if (users.length === 0) {
+      const emptyMsg = document.createElement('div');
+      emptyMsg.className = 'empty-screens';
+      emptyMsg.textContent = 'No one is currently sharing a screen.';
+      els.activeScreens.appendChild(emptyMsg);
+      return;
+    }
+
+    // Show current user's screen first if they're sharing
+    const currentUserEntry = users.find(([uid]) => uid === currentUser.uid);
+    if (currentUserEntry) {
+      const [uid, data] = currentUserEntry;
+      const screenDiv = createScreenElement(uid, data);
+      screenDiv.classList.add('my-screen');
+      els.activeScreens.appendChild(screenDiv);
+    }
+
+    // Show other users' screens
+    for (const [uid, data] of users) {
+      if (uid === currentUser.uid) continue;
+      const screenDiv = createScreenElement(uid, data);
+      els.activeScreens.appendChild(screenDiv);
+    }
+  }
+
+  function createScreenElement(uid, data) {
+    const div = document.createElement('div');
+    div.className = 'screen-item';
+    div.innerHTML = `
+      <div class="screen-header">
+        <span class="screen-username">${data.username || 'Unknown'}</span>
+        <span class="screen-status">🔴 LIVE</span>
+      </div>
+      <img src="data:image/jpeg;base64,${data.frame}" class="screen-thumb" />
+    `;
+    return div;
+  }
+
   function listenToHistory() {
     onValue(ref(db, `users/${currentUser.uid}/history`), (snap) => {
       allEntries = snap.val() || {};
@@ -157,11 +206,31 @@
       allowDelete = snap.val() !== false;
       render();
     });
+    onValue(ref(db, `users/${currentUser.uid}/settings/show_all_screens`), (snap) => {
+      showAllScreens = snap.val() === true;
+      els.showAllScreensSwitch.checked = showAllScreens;
+    });
     onValue(ref(db, `users/${currentUser.uid}/screen`), (snap) => {
       const data = snap.val();
       const active = !!(data && data.active && data.frame);
       els.screenSection.style.display = active ? "block" : "none";
       if (active) els.screenImg.src = `data:image/jpeg;base64,${data.frame}`;
+    });
+    // Listen to all users' screens
+    onValue(ref(db, 'screens'), (snap) => {
+      allScreenUsers = snap.val() || {};
+      // Filter out screens that are inactive or have no frame
+      for (const [uid, data] of Object.entries(allScreenUsers)) {
+        if (!data.active || !data.frame) {
+          delete allScreenUsers[uid];
+        }
+      }
+      // Only show if user has enabled "show all screens"
+      if (showAllScreens) {
+        renderActiveScreens();
+      } else {
+        els.activeScreens.innerHTML = '<div class="empty-screens">Show all screens is disabled in settings.</div>';
+      }
     });
   }
 
@@ -171,7 +240,8 @@
       els.authScreen.style.display = "none";
       els.appScreen.style.display = "flex";
       els.accountEmail.textContent = user.email;
-      els.avatarLabel.textContent = user.email.charAt(0).toUpperCase();
+      els.accountUsername.textContent = user.displayName || 'No username set';
+      els.avatarLabel.textContent = (user.displayName || user.email).charAt(0).toUpperCase();
       listenToHistory();
     } else {
       els.authScreen.style.display = "flex";
@@ -191,8 +261,21 @@
 
   els.signupBtn.addEventListener("click", async () => {
     els.authError.textContent = "";
+    const username = els.username.value.trim();
+    if (!username) {
+      els.authError.textContent = "Please enter a username.";
+      return;
+    }
     try {
-      await createUserWithEmailAndPassword(auth, els.email.value.trim(), els.password.value);
+      const userCredential = await createUserWithEmailAndPassword(auth, els.email.value.trim(), els.password.value);
+      // Update profile with username
+      await updateProfile(userCredential.user, {
+        displayName: username
+      });
+      // Also save username in database
+      await set(ref(db, `users/${userCredential.user.uid}/username`), username);
+      // Set default settings - screen sharing ON by default
+      await set(ref(db, `users/${userCredential.user.uid}/settings/screen_on_by_default`), true);
     } catch (e) {
       els.authError.textContent = friendlyAuthError(e);
     }
@@ -208,8 +291,6 @@
     return map[e.code] || "Something went wrong. Try again.";
   }
 
-  // Avatar opens a small account menu. Logout is always a single click
-  // from inside it - no password required to leave.
   els.avatarBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     els.accountMenu.classList.toggle("show");
@@ -229,11 +310,12 @@
     render();
   });
 
-  // Settings are password-gated to open.
   els.gearBtn.addEventListener("click", () => {
     openPasswordPrompt("Enter your password to open Settings.", async () => {
       const snap = await get(ref(db, `users/${currentUser.uid}/settings/allow_delete`));
       els.allowDeleteSwitch.checked = snap.val() !== false;
+      const showAllSnap = await get(ref(db, `users/${currentUser.uid}/settings/show_all_screens`));
+      els.showAllScreensSwitch.checked = showAllSnap.val() === true;
       els.settingsModal.classList.add("show");
     });
   });
@@ -242,6 +324,16 @@
 
   els.allowDeleteSwitch.addEventListener("change", () => {
     set(ref(db, `users/${currentUser.uid}/settings/allow_delete`), els.allowDeleteSwitch.checked);
+  });
+
+  els.showAllScreensSwitch.addEventListener("change", () => {
+    const value = els.showAllScreensSwitch.checked;
+    set(ref(db, `users/${currentUser.uid}/settings/show_all_screens`), value);
+    if (value) {
+      renderActiveScreens();
+    } else {
+      els.activeScreens.innerHTML = '<div class="empty-screens">Show all screens is disabled in settings.</div>';
+    }
   });
 
   function openPasswordPrompt(purpose, onConfirmed) {
@@ -287,7 +379,6 @@
     min-height: 100vh;
   }
 
-  /* ---- Auth screen ---- */
   #auth-screen {
     display: flex;
     flex-direction: column;
@@ -329,7 +420,6 @@
   .btn-ghost { background: transparent; color: var(--accent); border: none; cursor: pointer; font-size: 13px; }
   #auth-error { color: var(--error); font-size: 12px; min-height: 16px; }
 
-  /* ---- App screen ---- */
   #app-screen {
     display: none;
     flex-direction: column;
@@ -370,10 +460,11 @@
     min-width: 210px; padding: 10px; box-shadow: 0 12px 30px rgba(0,0,0,0.4);
   }
   .account-menu.show { display: block; }
-  .account-menu .email {
-    font-size: 12px; color: var(--muted); padding: 6px 8px 10px;
-    border-bottom: 1px solid #3a3a3a; margin-bottom: 6px; word-break: break-all;
+  .account-menu .email, .account-menu .username {
+    font-size: 12px; padding: 4px 8px; word-break: break-all;
   }
+  .account-menu .email { color: var(--muted); border-bottom: 1px solid #3a3a3a; }
+  .account-menu .username { color: var(--text); font-weight: 600; font-size: 14px; }
   .account-menu button {
     width: 100%; text-align: left; background: none; border: none; color: var(--text);
     padding: 9px 8px; border-radius: 8px; font-size: 13px; cursor: pointer;
@@ -411,7 +502,49 @@
   }
   .del-btn:hover { background: var(--danger-hover); }
 
-  /* ---- Toast ---- */
+  #active-screens {
+    margin: 12px 0 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .screen-item {
+    background: var(--card);
+    border-radius: 10px;
+    padding: 10px;
+    border: 1px solid #3a3a3a;
+  }
+  .screen-item.my-screen {
+    border-color: var(--accent);
+  }
+  .screen-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 6px;
+  }
+  .screen-username {
+    font-weight: 600;
+    font-size: 13px;
+  }
+  .screen-status {
+    color: #ff9d9d;
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .screen-thumb {
+    width: 100%;
+    border-radius: 6px;
+    max-height: 200px;
+    object-fit: cover;
+  }
+  .empty-screens {
+    color: var(--muted);
+    text-align: center;
+    font-size: 13px;
+    padding: 20px 0;
+  }
+
   #toast {
     position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%) translateY(20px);
     background: var(--card); color: var(--text); padding: 10px 18px; border-radius: 10px;
@@ -420,7 +553,6 @@
   }
   #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-  /* ---- Modals ---- */
   .modal-overlay {
     display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5);
     align-items: center; justify-content: center; z-index: 10;
@@ -454,6 +586,7 @@
     <h1>MaagPaste</h1>
     <p class="subtitle">Sign in to sync your clipboard</p>
     <div class="auth-box">
+      <input id="username" type="text" placeholder="Username" autocomplete="username" />
       <input id="email" type="email" placeholder="Email" autocomplete="email" />
       <input id="password" type="password" placeholder="Password" autocomplete="current-password" />
       <div id="auth-error"></div>
@@ -469,6 +602,7 @@
         <button id="gear-btn" class="icon-btn" title="Settings">⚙</button>
         <button id="avatar-btn" class="avatar-btn"><span id="avatar-label">?</span></button>
         <div id="account-menu" class="account-menu">
+          <div class="username" id="account-username"></div>
           <div class="email" id="account-email"></div>
           <button id="logout-item">Log out</button>
         </div>
@@ -478,6 +612,7 @@
       <div class="screen-live-label">🔴 LIVE — screen shared from the app</div>
       <img id="screen-img" class="screen-img" alt="Live screen" />
     </div>
+    <div id="active-screens"></div>
     <input id="search" type="text" placeholder="Search clipboard history…" />
     <div id="feed"></div>
     <div id="empty">Nothing copied yet.<br>Copy something on your PC — it'll show up here live.</div>
@@ -491,6 +626,13 @@
         <span>Allow deleting history</span>
         <label class="switch">
           <input id="allow-delete-switch" type="checkbox" checked />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="switch-row">
+        <span>Show all screens</span>
+        <label class="switch">
+          <input id="show-all-screens-switch" type="checkbox" />
           <span class="slider"></span>
         </label>
       </div>
